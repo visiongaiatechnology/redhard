@@ -7,8 +7,10 @@
 
 [![License](https://img.shields.io/badge/License-AGPL--3.0--only-blue?style=for-the-badge)](LICENSE)
 [![Third-Party](https://img.shields.io/badge/Third--Party-OSI_Upstream_Suites-0A7E8C?style=for-the-badge)](THIRD_PARTY_NOTICES.md)
-[![Version](https://img.shields.io/badge/Version-1.1.0-orange?style=for-the-badge)](CHANGELOG.md)
-[![Status](https://img.shields.io/badge/Status-Experimental_Benchmark_Suite-blueviolet?style=for-the-badge)](#️-实验性组合基准测试免责声明)
+[![Version](https://img.shields.io/badge/Version-1.4.0-orange?style=for-the-badge)](CHANGELOG.md)
+[![Status](https://img.shields.io/badge/Status-Open_Benchmark_Suite-blueviolet?style=for-the-badge)](#️-实验性组合基准测试免责声明)
+[![Python Tests](https://img.shields.io/badge/pytest-42_passed-success?style=for-the-badge)](#-64-运行单元测试与安全边界验证)
+[![Go Probes](https://img.shields.io/badge/Go_Probes-go_test_pass-00ADD8?style=for-the-badge&logo=go)](#-64-运行单元测试与安全边界验证)
 [![Target](https://img.shields.io/badge/Target-Linux_x86__64_(Kernel_6.x%2F7.x)-lightgrey?style=for-the-badge&logo=linux)](#-2-双平面隔离架构-dual-plane-isolation)
 [![Orchestrator](https://img.shields.io/badge/Orchestrator-Python_3.11%2B_(Zero--Dep)-3776AB?style=for-the-badge&logo=python)](#-6-快速开始与安装)
 [![Probes](https://img.shields.io/badge/Probes-Go_1.22%2B_Static_Binaries-00ADD8?style=for-the-badge&logo=go)](#-3-六大评估域与-49-个核心测试用例)
@@ -34,6 +36,23 @@
 > **VGT HardRed (`RedHard`)** 是由 **Vision Gaia Technology (VGT)** 开发的实验性开源安全基准测试编排套件。它将经过审计的成熟开源测试框架（**Wallarm GoTestWAF**、**OWASP CRS go-ftw**、**CNCF Falco `event-generator`**、**Red Canary Atomic Red Team**、**CISOfy Lynis**、**ClamAV testfiles**、**Sysbench** 与 **FIO**）与确定性的自研 Go 内核、勒索软件和网络探针（`hardred-probe`、`hardred-netbench`）结合到一个统一的、基于虚拟机快照隔离的评估流水线中。  
 >
 > **仅限授权实验室环境使用：** 尽管所有终端探针均强制执行严格的故障关闭路径沙箱限制（`/tmp/hardred-sandbox` 和 `/dev/shm/hardred-sandbox`），本套件仍会在目标沙箱内执行真实的 Web 漏洞利用载荷、暴力破解突发流量、内核系统调用刺激以及原位 AES-256 文件加密。请**仅**在您拥有所有权或已获得明确书面测试授权的隔离虚拟机与实验室网络中运行本套件。
+>
+> **披露与中立性声明：** VGT HardRed 是 **Vision Gaia Technology 自研的基准测试编排套件**，并非外部第三方认证机构出具的审计报告。本测试框架本身尚未经过外部安全审计。所有评分公式、权重与执行器代码均以 `AGPL-3.0-only` 开源，欢迎第三方核验或运行自有 **BYOW（自带工作负载）** 对比评测。
+
+---
+
+## 01 · 快速导航
+
+| 章节 | 内容概览 | 链接 |
+|---|---|---|
+| **1 · 概述** | 构建 HardRed 的初衷与 `v1.4.0` 核心改进 | [概述](#-1-概述--为什么构建-vgt-hardred) |
+| **2 · 闭源 `ARES` 说明** | 为何 `ARES` 不公开及研究员申请方式 | [`ARES`](#-关于-ares-闭源引擎的说明及研究者申请方式) |
+| **3 · `6.4.3` 评测结果** | `HardRed 6.4.3` (`n=3` / `n=1` 基线) 与纯 `403` `GoTestWAF` | [结果](#-vgt-hardred-643-基准测试与-gotestwaf-纯-403) |
+| **4 · 双平面隔离架构** | 控制平面与攻击平面分离及快照还原 | [架构](#-2-双平面隔离架构-dual-plane-isolation) |
+| **5 · 评估域与探针** | 确定性 `S01`–`S15` 探针与上游开源套件 | [评估域](#-3-六大评估域与-49-个核心测试用例) |
+| **6 · 评分模型与制度** | 四轴数学模型、Regime A/B/C 与误报门控 | [评分](#-4-四轴数学评分模型与误报门控-fp-gates) |
+| **7 · 快速开始与测试** | 依赖引导、VM 运行、`pytest` (`42 passed`) 与 `go test` | [开始](#-6-快速开始与安装) |
+| **8 · 导出与仓库结构** | OCSF `1.9.0`、SARIF `2.1.0`、ATT&CK、`LICENSE` 与 `SECURITY.md` | [导出](#-7-标准化取证与审计导出) |
 
 ---
 
@@ -47,25 +66,65 @@
 
 **VGT HardRed (`RedHard`)** 将上述六个层面统一到一个**厂商中立、基于快照还原的全栈基准测试框架**中。每一个被测安全系统（`SUT`）都在完全相同的操作系统镜像、内核、Web 栈、攻击向量、良性误报控制样本以及硬件负载下接受检验。
 
-> **公开发布版 `1.1.0` 说明：** 已从内部 V1.3 完整移植所有非攻击性的核心修复，包括高精度时钟偏移校准、遥测差分、`BLOCKED_INODE` 隔离检测、`expected_prevention` 阻断率修正、`--resume` 断点续测以及新适配器支持，以确保包括 **GeDefense Linux `6.3.0`** 在内的现代防护体系均可在 `S01`–`S15` 标准安全域上可靠验证。
+> **公开发布版 `1.4.0` 说明：** 已完整移植内部实测中的全部安全改进（不含 `ARES` 与 `Anti-Spyware S16–S21`）：严格 **纯 `403` 的 `GoTestWAF`** 与独立 TP/TN 两阶段隔离（`0` 次 `429` 干扰）、**Regime A/B/C** 敏感度评分（`Scope %` 与 `In-Scope Eff.`）、**`perf_runner` 预热、中位数与 CPU 调速器遥测**以及 VirtualBox 快照生命周期加固，覆盖 `S01`–`S15` 标准评估域。
 
 ---
 
-## 🔒 关于 V1.3 闭源测试（`ARES` 与反间谍模块 `S16–S20`）的说明及研究者申请方式
+## 🔒 关于 `ARES` 与反间谍模块 `S16–S21` 的说明及研究者申请方式
 
-内部版 **VGT HardRed `1.3`** 额外包含两项高敏锐度评测引擎，**出于安全责任刻意不纳入公开仓库**：
+内部版 **VGT HardRed** 还包含两项高敏锐度模块，**出于安全责任刻意不纳入公开仓库**：
 
-1. **反间谍与反 Rootkit 模块 (`S16`–`S20`)：** 检验隐藏内核模块与恶意 eBPF 扩展防护（`S16`）、异步 `io_uring` 绕过检测（`S17`）、凭据与进程内存窃取防御（`S18`）、内核与 `/proc` 跨视图一致性核验（`S19`），以及在日志 DoS 与规则投毒下的传感器与证据链抗篡改能力（`S20`）。
-2. **`REDHARD ARES`（自适应红队评估系统）：** 多随机种子自适应 Red/Blue/Purple 对抗链评估引擎，涵盖架构韧性（`R1`–`R12`）、运行时韧性、自适应对抗韧性、系统自保以及源码级证据引用校验（`E1`）。
+- **反间谍与反 Rootkit 模块 (`S16`–`S21`)：** 检验隐藏内核模块与 eBPF 扩展（`S16`）、随机种子变异的异步 `io_uring` SQPOLL/批处理绕过（`S17`）、凭据与进程内存窃取（`S18`）、跨视图核验（`S19`）、传感器自保（`S20`）、`<10 ms` 短生命周期进程规避与 `argv[0]` 伪装，以及 `S21` 低速静默间谍软件测试。
+- **`REDHARD ARES`：** 覆盖架构韧性（`R1`–`R12`）、运行时韧性、自适应对抗韧性、系统自保以及源码级证据引用校验（`E1`）的多阶段对抗编排引擎。
 
 > [!WARNING]
-> **为何不公开 `V1.3`（`ARES` 与反间谍模块）：**  
-> 与常规 Web 或合规检测不同，V1.3 模块包含真实的内核/eBPF Rootkit 触发探针、`io_uring` 规避手法、凭据与内存读取向量及自适应多阶段攻击链编排逻辑。将其直接开源会带来极高的双重用途与恶意武器化风险。
+> **为何不公开 `ARES` 与 `Anti-Spyware S16–S21`：**  
+> 与确定性的标准探针（`S01`–`S15`）不同，这些模块包含内核/eBPF Rootkit 触发探针、随机种子变异的 `io_uring` SQPOLL/批处理规避、`<10 ms` 短生命周期进程与 `argv[0]` 伪装手法、`S21` 低速静默间谍链、凭据与内存向量及自适应多阶段攻击链编排逻辑，直接开源会带来极高的双重用途风险。
 
-### 具备声誉的安全研究员与渗透测试工程师如何申请 V1.3
-经核验声誉的安全研究员、蓝队/红队工程师及授权渗透测试人员可申请获取包含 `ARES` 与反间谍模块的完整 **V1.3**：
-- **GitHub Issue：** 在 **[GitHub Issues](https://github.com/visiongaiatechnology/redhard/issues)** 提交访问意向（请勿公开张贴敏感身份材料，我们将通过安全通道进一步核验）；**或**
-- **加密联系表单：** 直接通过 **[https://visiongaiatechnology.de](https://visiongaiatechnology.de)** 上的加密联系表单与我们联系。
+### 具备声誉的安全研究员与渗透测试工程师如何申请 `ARES`
+经核验声誉的安全研究员、蓝队/红队工程师及授权渗透测试人员可申请获取 **`REDHARD ARES`**：
+- **GitHub Issue：** 在 **[GitHub Issues](https://github.com/visiongaiatechnology/redhard/issues)** 提交访问意向（请勿公开张贴敏感身份材料），**或**
+- **加密联系表单：** 直接通过 **[https://visiongaiatechnology.de](https://visiongaiatechnology.de)** 联系我们。
+
+---
+
+## 📊 VGT HardRed `6.4.3` 基准测试与 `GoTestWAF`（纯 `403`）
+
+在快照隔离的 **Ubuntu 24.04（Linux HWE 7.0，4 vCPU，4 GiB RAM，NGINX + PHP 8.3-FPM）** 目标虚拟机上测得，集成 **Wallarm GoTestWAF**、**OWASP CRS `go-ftw`**、**CNCF Falco `event-generator`**、**Red Canary Atomic Red Team**、**CISOfy Lynis**、**ClamAV testfiles**、**Sysbench**、**FIO** 及确定性 Go 探针。
+
+- **样本量说明（`n=3` vs. `n=1`）：** 以下活动对比系统均执行了 **`3×` 独立快照还原重复运行**（`μ ± σ`）。**`SafeLine CE 9.4.7`**（第 2 名）与 **`Baseline Ubuntu 24.04`** 沿用 **`2026-12-06` 未变更的单次基线（`n=1`）**，**不可**用于严格的统计横向排名结论（`n=3` 本身亦属紧凑工程样本）。
+- **`6.4.3` 原始基准产物：** [`benchmarks/vgt-hardred-6.4.3/FINAL_HARDRED_AND_GOTESTWAF_6.4.3.md`](benchmarks/vgt-hardred-6.4.3/FINAL_HARDRED_AND_GOTESTWAF_6.4.3.md) 与 [`benchmarks/vgt-hardred-6.4.3/summary.json`](benchmarks/vgt-hardred-6.4.3/summary.json)。
+- **历史归档：** 早期 `v1.0.1`（`GeDefense 6.2.0`）评测产物保留在 [`first-run-benachmarks/`](https://github.com/visiongaiatechnology/redhard/tree/main/first-run-benachmarks)。
+
+### 7 套系统综合榜单 (`HardRed 6.4.3`)
+
+| 排名 | 安全方案 | 协议栈版本 | 轮次 | Scope | In-Scope Eff. | 综合总分 (`μ ± σ`) | A1: 效能 | A2: 误报 | A3: 延迟 | A4: 负载 | RPS | p95 (ms) | RSS (MiB) | 门禁 |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **1** | **GeDefense Linux** | `6.4.3 (1215b30, Hybrid-PQC)` | `n=3` | `100.0%` | **`92.46`** | **`92.00 ± 1.40`** | **`92.46`** | **`100.00`** | **`87.44`** | `86.04` | `454.9` | `30.25` | `70.9` | **`PASS`** |
+| 2 | **SafeLine CE** *(2026-12-06 基线)* | `SafeLine CE 9.4.7` *(未变更)* | `n=1` | `45.5%` | `56.79` | `50.41` | `35.78` | `100.00` | `27.69` | `58.50` | `381.9` | `37.94` | `967.1` | `PASS` |
+| 3 | **Wazuh** | `Wazuh v4.14.11 + auditd 3.1.2` | `n=3` | `81.8%` | `22.83` | `49.33 ± 0.30` | `22.83` | `100.00` | `20.29` | `100.00` | `269.0` | `67.72` | `57.7` | `PASS` |
+| 4 | **OSS + SafeLine** | `SafeLine 9.4.7 + Suricata 8.0.8 + Tetragon 1.8.0 + ClamAV 1.5.5 + Fail2Ban 1.0.2` | `n=3` | `90.9%` | `37.58` | `49.21 ± 0.03` | `37.58` | `57.14` | `29.35` | `100.00` | `262.5` | `54.23` | `2518.3` | `PASS` |
+| 5 | **OSS-Stack** | `ModSecurity 3.0.12 (CRS 3.3.5) + Suricata 8.0.8 + Tetragon 1.8.0 + ClamAV 1.5.5 + Fail2Ban 1.0.2` | `n=3` | `90.9%` | `31.64` | `47.28 ± 0.04` | `31.64` | `57.14` | `33.10` | `100.00` | `270.8` | `48.98` | `1487.8` | `FAIL` |
+| Ref | **Baseline** *(2026-12-06 基线)* | `Ubuntu 24.04 + Nginx 1.24.0` *(未变更)* | `n=1` | `100.0%` | `17.20` | `46.01` | `17.20` | `100.00` | `16.37` | `100.00` | `462.2` | `24.30` | `35.4` | `CONDITIONAL` |
+| 6 | **CrowdSec** | `CrowdSec v1.8.3 + Firewall-Bouncer 0.0.38 + Nginx-Bouncer 1.2.2` | `n=3` | `36.4%` | `22.06` | `41.32 ± 0.00` | `14.05` | `100.00` | `0.00` | `100.00` | `598.1` | `22.18` | `240.8` | `PASS` |
+
+### `GoTestWAF` 独立专项评测（纯 `403`，`0` 次 `429` 干扰）
+
+*采用状态重置的独立 TP / TN 两阶段进程与严格 `--blockStatusCodes 403`（所有系统 `rate_limited_total = 0`）。*
+
+| 安全方案 | 攻击检出 (TP) | API Security | Application Security | 误报率 (TN) |
+|---|---:|---:|---:|---:|
+| **GeDefense `6.4.3`** | **`607 / 675` (`89.93%`)** | **`14 / 14` (`100.0%`)** | **`593 / 657` (`90.3%`)** | **`0 / 141` (`0.00%`)** |
+| **OSS + SafeLine `9.4.7`** | `359 / 675` (`53.19%`) | `6 / 13` (`46.2%`) | `353 / 650` (`54.3%`) | `0 / 141` (`0.00%`) |
+| **OSS-Stack (`ModSecurity 3.0.12 / CRS 3.3.5`)** | `231 / 675` (`34.22%`) | `2 / 14` (`14.3%`) | `229 / 660` (`34.7%`) | `33 / 141` (`23.40%`) |
+| **Wazuh `v4.14.11`** *(HIDS/SIEM)* | `0 / 675` (`0.00%`) | `0 / 12` | `0 / 660` | `0 / 141` (`0.00%`) |
+| **CrowdSec `v1.8.3`** *(Log/IP-Bouncer)* | `0 / 675` (`0.00%`) | `0 / 12` | `0 / 660` | `0 / 141` (`0.00%`) |
+
+> [!NOTE]
+> **方法论透明度、`NOT_IN_SCOPE` 与校准声明：**
+> - **角色公平性：** **Wazuh**（HIDS/SIEM）和 **CrowdSec**（日志/IP 封禁器）并非内联七层 WAF；在 GoTestWAF 中得 `0` 仅反映产品定位边界。
+> - **`In-Scope Eff.` 与 `A1`：** `In-Scope Eff.` 仅计算 **`IN_SCOPE` 域**的加权平均（权重：`waf=0.20`、`netids=0.15`、`endpoint=0.28`、`antispyware=0.20`、`malware=0.07`、`compliance=0.10`），将 `NOT_IN_SCOPE` 排除在外（例如 SafeLine CE `4/6` 权重和 `0.52`：`29.53 / 0.52 = 56.79`；CrowdSec `3/6` 权重和 `0.45`：`22.06`）。综合表 `A1` 中的 `NOT_IN_SCOPE` 域沿用无防护 Ubuntu 基线得分（`endpoint=16.96`、`antispyware=7.50`、`malware=0.00`）。运行 `python -m vgt_hardred report --in-scope-headline`（Regime C）可仅按 `IN_SCOPE` 域计算 `A1`。
+> - **校准与竞品默认配置：** `GeDefense 6.4.3` 的七层检测器针对 GoTestWAF 语料进行了校准（本次无独立 Hold-out WAF 盲测语料）；对比方案均采用**开箱默认配置**（含 `modsecurity-crs 3.3.5-2` PL1，未手动加例外或升级 CRS 4.x）。诚邀第三方通过 **BYOW** 独立复现。
 
 ---
 
@@ -286,12 +345,12 @@ python -m vgt_hardred run --config configs/targets.json --contenders gedefense -
 python -m vgt_hardred rescore --config configs/targets.json --results-dir results
 ```
 
-### 6.4 运行单元测试与安全边界验证
+### 6.4 运行单元测试与安全边界验证（`v1.4.0` 已验证 `VERIFIED`）
 ```bash
-# Python 单元测试（四轴评分数学模型、AMTSO/WCP 门控、OCSF/SARIF/ATT&CK 架构验证、沙箱路径隔离）
-python -m unittest discover -s tests -v
+# Python 单元测试与度量验证（42 passed in 10.82s：Regime A/B/C、403/429 隔离、OCSF/SARIF/ATT&CK、路径沙箱）
+python -m pytest -q
 
-# Go 探针单元测试（沙箱路径遍历拦截、香农熵计算、AES-256-GCM 加密突发、netbench 解析器）
+# Go 探针单元测试（pass：hardred-netbench + hardred-probe）
 cd probes && go test -count=1 -v ./...
 ```
 
@@ -347,7 +406,7 @@ redhard/
 ├── README.zh.md                    # 简体中文文档 (中文)
 ├── SECURITY.md                     # 负责任使用与安全漏洞报告策略
 ├── THIRD_PARTY_NOTICES.md          # 完整的第三方归属与许可证台账
-├── VERSION                         # 发布版本号 (1.1.0)
+├── VERSION                         # 发布版本号 (1.4.0)
 └── pyproject.toml                  # Python 包清单
 ```
 

@@ -122,6 +122,8 @@ class VMController:
         )
         args = [
             self.cfg.ssh_exe,
+            "-F",
+            os.devnull,
             "-T",
             "-i",
             self.cfg.ssh_key,
@@ -300,9 +302,12 @@ class VMController:
         command: str,
         timeout_sec: int = 60,
         stdin_text: str | None = None,
+        retries: int = 1,
     ) -> tuple[int, str, str]:
         args = [
             self.cfg.ssh_exe,
+            "-F",
+            os.devnull,
             "-i",
             self.cfg.ssh_key,
             "-o",
@@ -322,22 +327,33 @@ class VMController:
             f"{self.cfg.control_user}@{self.cfg.control_host}",
             command,
         ]
-        try:
-            proc = subprocess.run(
-                args,
-                input=stdin_text,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_sec,
-                check=False,
-            )
-            return proc.returncode, proc.stdout, proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            raise TransportError(f"SSH command timed out after {timeout_sec}s") from exc
-        except OSError as exc:
-            raise TransportError(f"SSH transport failure: {exc}") from exc
+        attempts = max(1, int(retries) + 1)
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                proc = subprocess.run(
+                    args,
+                    input=stdin_text,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_sec,
+                    check=False,
+                )
+                if proc.returncode == 255 and attempt + 1 < attempts:
+                    time.sleep(1.5)
+                    continue
+                return proc.returncode, proc.stdout, proc.stderr
+            except subprocess.TimeoutExpired as exc:
+                last_exc = exc
+                if attempt + 1 < attempts:
+                    time.sleep(1.5)
+                    continue
+                raise TransportError(f"SSH command timed out after {timeout_sec}s") from exc
+            except OSError as exc:
+                raise TransportError(f"SSH transport failure: {exc}") from exc
+        raise TransportError(f"SSH command failed after {attempts} attempts") from last_exc
 
     def scp_push(self, local_path: Path, remote_path: str, timeout_sec: int = 120) -> None:
         safe_remote = validate_remote_path(remote_path)
@@ -349,6 +365,8 @@ class VMController:
             raise TransportError(f"Failed preparing remote directory {parent}: {err}")
         args = [
             self.cfg.scp_exe,
+            "-F",
+            os.devnull,
             "-i",
             self.cfg.ssh_key,
             "-o",
@@ -380,19 +398,21 @@ class VMController:
             time.sleep(2.5)
         raise TransportError(f"VM SSH failed to become ready within {max_wait_sec}s: {last_err}")
 
-    def restore_and_boot_snapshot(self, snapshot_name: str, settle_sec: int = 12) -> None:
+    def restore_and_boot_snapshot(self, snapshot_name: str, settle_sec: int = 4) -> None:
         self._invalidate_clock_offset()
         snap = validate_snapshot_name(snapshot_name)
         vm = self.cfg.name
-        # Check current VM state; power off if running so snapshot restore never races.
+        # Check current VM state; power off if running/paused/stuck so snapshot restore never races.
         info = self._run_local([self.cfg.vboxmanage, "showvminfo", vm, "--machinereadable"], timeout_sec=20)
         if info.returncode != 0:
             raise TransportError(f"VBoxManage showvminfo failed: {info.stderr.strip()}")
-        if 'VMState="running"' in info.stdout or 'VMState="paused"' in info.stdout:
+        if any(s in info.stdout for s in ('VMState="running"', 'VMState="paused"', 'VMState="livesnapshotting"', 'VMState="stopping"')):
             stop = self._run_local([self.cfg.vboxmanage, "controlvm", vm, "poweroff"], timeout_sec=45)
             if stop.returncode != 0:
                 raise TransportError(f"Failed powering off VM {vm}: {stop.stderr.strip()}")
-            time.sleep(2.0)
+            time.sleep(1.5)
+        elif 'VMState="saved"' in info.stdout:
+            self._run_local([self.cfg.vboxmanage, "discardstate", vm], timeout_sec=30)
 
         rest = self._run_local([self.cfg.vboxmanage, "snapshot", vm, "restore", snap], timeout_sec=90)
         if rest.returncode != 0:
@@ -404,7 +424,32 @@ class VMController:
 
         self.wait_for_ssh(max_wait_sec=120)
         # Ensure VirtualBox NAT forwarding rules exist if snapshot lacked ssh-mgmt.
-        time.sleep(settle_sec)
+        if settle_sec > 0:
+            time.sleep(settle_sec)
+
+    def take_clean_offline_snapshot(self, snapshot_name: str, description: str = "") -> None:
+        """Gracefully shut down the VM and take an offline snapshot (avoids --live COM hangs)."""
+        snap = validate_snapshot_name(snapshot_name)
+        vm = self.cfg.name
+        try:
+            self.ssh("sudo poweroff", timeout_sec=10, retries=0)
+        except Exception:
+            self._run_local([self.cfg.vboxmanage, "controlvm", vm, "acpipowerbutton"], timeout_sec=15)
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            info = self._run_local([self.cfg.vboxmanage, "showvminfo", vm, "--machinereadable"], timeout_sec=15)
+            if info.returncode == 0 and 'VMState="poweroff"' in info.stdout:
+                break
+            time.sleep(1.5)
+        else:
+            self._run_local([self.cfg.vboxmanage, "controlvm", vm, "poweroff"], timeout_sec=30)
+            time.sleep(1.5)
+        args = [self.cfg.vboxmanage, "snapshot", vm, "take", snap]
+        if description:
+            args.extend(["--description", description])
+        res = self._run_local(args, timeout_sec=120)
+        if res.returncode != 0:
+            raise TransportError(f"Offline snapshot {snap} failed: {res.stderr.strip()}")
 
     def ensure_sandboxes(self) -> None:
         cmd = (

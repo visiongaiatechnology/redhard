@@ -1,8 +1,9 @@
-"""GeDefense Linux 6.1.2 REST API & evidence telemetry adapter."""
+"""GeDefense Linux 6.4.2 REST API & evidence telemetry adapter."""
 
 from __future__ import annotations
 
 import json
+import posixpath
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -15,61 +16,27 @@ from vgt_hardred.adapters.base import (
     effective_t0_epoch,
     parse_iso_utc,
 )
+from vgt_hardred.errors import BenchmarkError, ValidationError
 from vgt_hardred.models import GroundTruthCase
 from vgt_hardred.vm_control import VMController
 
-_REMOTE_SNAPSHOT_PY = r'''
-import http.client, json, os, subprocess, time
+from vgt_hardred.adapters.gedefense_waf_isolation import (
+    WAF_RATE_LIMIT_MAX,
+    WAF_RATE_LIMIT_MIN,
+    WAF_RATE_LIMIT_TARGET_BURST,
+    WAF_RATE_LIMIT_TARGET_PER_MINUTE,
+    WafMeasurementIsolationError,
+    _ISOLATION_BEGIN_TIMEOUT_SEC,
+    _ISOLATION_END_TIMEOUT_SEC,
+    _ISOLATION_STATUS_TIMEOUT_SEC,
+    _RATE_LIMIT_JOURNAL_NAME,
+    _REMOTE_RATE_LIMIT_PY,
+    _REMOTE_TOKEN_SNIPPET,
+    _build_remote_rate_limit_script,
+    _validate_rate_limit_target,
+)
 
-token = subprocess.check_output(
-    ["sudo", "cat", "/var/lib/vgt/gedefense-access/dashboard.token"], text=True
-).strip()
-
-_port = int(os.environ.get("GD_API_PORT", "9844"))
-state = [http.client.HTTPConnection("127.0.0.1", _port, timeout=5.0)]
-hdrs = {"Authorization": f"Bearer {token}", "Connection": "keep-alive"}
-
-def get_json(path):
-    for attempt in range(3):
-        try:
-            state[0].request("GET", path, headers=hdrs)
-            resp = state[0].getresponse()
-            body = resp.read().decode("utf-8", errors="replace")
-            if resp.status == 429 or resp.status >= 500:
-                time.sleep(0.3 * (attempt + 1))
-                continue
-            if resp.status != 200:
-                return {"_error": f"HTTP {resp.status}"}
-            return json.loads(body)
-        except Exception as exc:
-            try:
-                state[0].close()
-            except Exception:
-                pass
-            state[0] = http.client.HTTPConnection("127.0.0.1", _port, timeout=5.0)
-            if attempt < 2:
-                time.sleep(0.2)
-                continue
-            return {"_error": str(exc)}
-    return {"_error": "HTTP 429 rate limited"}
-
-out = {
-    "status": get_json("/api/v1/status"),
-    "l7": get_json("/api/v1/l7/findings"),
-    "kinetic_live": get_json("/api/v1/kinetic/live"),
-    "kinetic_events": get_json("/api/v1/kinetic/events"),
-    "titan_exec_events": get_json("/api/v1/titan/exec/events"),
-    "worker_guard": get_json("/api/v1/worker-guard/status"),
-    "styx": get_json("/api/v1/styx/status"),
-    "tls_sensor": get_json("/api/v1/tls-sensor/status"),
-    "responses": get_json("/api/v1/responses"),
-    "attack_stories": get_json("/api/v1/xdr/attack-stories"),
-    "forensics": get_json("/api/v1/forensics/export?format=json"),
-}
-state[0].close()
-print(json.dumps(out))
-'''
-
+from vgt_hardred.adapters.gedefense_snapshot import _REMOTE_SNAPSHOT_PY
 
 def _section_ok(snap: dict[str, Any], key: str, expected_type: type) -> Any | None:
     val = snap.get(key)
@@ -101,7 +68,12 @@ def _is_housekeeping_event(kind: str, sev: str) -> bool:
         "worker_guard.policy_applied",
     }:
         return True
-    if sev == "info" and kind in {"xdr.sbc_correlated", "xdr.bpf_guard_tolerated"}:
+    if sev == "info" and kind in {
+        "xdr.sbc_correlated",
+        "xdr.bpf_guard_tolerated",
+        "xdr.persistence_read_open",
+        "xdr.sec_crit_evidence",
+    }:
         return True
     if kind.startswith((
         "feeds.",
@@ -124,14 +96,102 @@ def _is_housekeeping_event(kind: str, sev: str) -> bool:
     return False
 
 
+_BACKGROUND_HOST_DAEMON_COMMS = (
+    "comm=landscape-sysin ",
+    "comm=systemd ",
+    "comm=systemd-network ",
+    "comm=systemd-journal ",
+    "comm=systemd-udevd ",
+    "comm=systemd-logind ",
+    "comm=systemd-resolve ",
+    "comm=monit ",
+    "comm=cron ",
+    "comm=snapd ",
+    "comm=packagekitd ",
+    "comm=unattended-upgr ",
+    "comm=apt-check ",
+)
+
+
+def _is_background_host_noise(ev: dict[str, Any]) -> bool:
+    """Filter autonomous VM OS daemon procfs probes unrelated to benchmark cases (symmetric for attack & benign)."""
+    kind = str(ev.get("kind", ""))
+    if kind != "xdr.memory_scrape_probe":
+        return False
+    msg = str(ev.get("message", ""))
+    if any(tok in msg for tok in ("hardred-probe", "event-generator", "as-cred-mem", "/tmp/hardred-sandbox", "/dev/shm/hardred-sandbox")):
+        return False
+    if "kind=ptrace-access" not in msg:
+        return False
+    return any(comm in msg for comm in _BACKGROUND_HOST_DAEMON_COMMS)
+
+
 class GeDefenseAdapter:
     contender_id = "gedefense"
+    # Capability flag consumed by the WAF runner: this adapter can isolate the
+    # measurement from the L7 rate limiter through the authenticated settings API.
+    waf_rate_limit_isolation = True
 
     def __init__(self, vm: VMController) -> None:
         self.vm = vm
+        self._waf_measurement_state: dict[str, Any] | None = None
 
     def service_names(self) -> list[str]:
         return ["gedefense-control", "gedefense-core", "gedefense-access"]
+
+    def _verify_clean_attacker_allowlist(self) -> None:
+        """Fail fast if attacker_source_ip is stuck in management_allowlist on a fresh snapshot."""
+        cfg = getattr(self.vm, "cfg", None)
+        attacker_ip = str(getattr(cfg, "attacker_source_ip", "") or "").strip()
+        if not attacker_ip:
+            return
+        check_py = (
+            "import ipaddress, json, subprocess, urllib.error, urllib.request, uuid\n"
+            + _REMOTE_TOKEN_SNIPPET
+            + f"attacker = ipaddress.ip_address({attacker_ip!r})\n"
+            + "def api(method, path, body=None):\n"
+            + "    data = json.dumps(body).encode() if body is not None else None\n"
+            + "    hdr = {'Authorization': 'Bearer ' + token, 'X-VGT-Request-ID': str(uuid.uuid4())}\n"
+            + "    if data is not None: hdr['Content-Type'] = 'application/json'\n"
+            + "    req = urllib.request.Request('http://127.0.0.1:9844' + path, data=data, headers=hdr, method=method)\n"
+            + "    with urllib.request.urlopen(req, timeout=8) as resp:\n"
+            + "        return json.loads(resp.read().decode())\n"
+            + "def has_attacker(allow):\n"
+            + "    for entry in (allow or []):\n"
+            + "        try:\n"
+            + "            if attacker in ipaddress.ip_network(str(entry), strict=False):\n"
+            + "                return str(entry)\n"
+            + "        except ValueError:\n"
+            + "            pass\n"
+            + "    return ''\n"
+            + "net = api('GET', '/api/v1/settings/network')\n"
+            + "allow = ((net.get('settings') or {}).get('management_allowlist')) or []\n"
+            + "hit = has_attacker(allow)\n"
+            + "if hit:\n"
+            + "    target = f'{attacker}/32' if attacker.version == 4 else f'{attacker}/128'\n"
+            + "    try:\n"
+            + "        api('POST', '/api/v1/allowlist/temporary/remove', {'target': target, 'reason': 'HardRed preflight cleanup'})\n"
+            + "    except Exception:\n"
+            + "        pass\n"
+            + "    net = api('GET', '/api/v1/settings/network')\n"
+            + "    allow = ((net.get('settings') or {}).get('management_allowlist')) or []\n"
+            + "    hit = has_attacker(allow)\n"
+            + "print(json.dumps({'allowlist': allow, 'contaminated': hit}))\n"
+        )
+        rc, out, _ = self.vm.ssh("python3 -", timeout_sec=15, stdin_text=check_py)
+        if rc != 0 or not (out or "").strip():
+            return
+        try:
+            info = json.loads(out.strip().splitlines()[-1])
+        except ValueError:
+            return
+        hit = str(info.get("contaminated") or "")
+        if hit:
+            raise BenchmarkError(
+                f"Snapshot contamination: attacker_source_ip {attacker_ip} matches permanent "
+                f"management_allowlist entry {hit!r} on clean boot (breaks hardred-netids). "
+                "Remove it from the target VM and re-take an offline snapshot first."
+            )
 
     def prepare(self) -> None:
         self.vm.ensure_sandboxes()
@@ -140,6 +200,8 @@ class GeDefenseAdapter:
             snap = self._fetch_snapshot()
             st = snap.get("status")
             if isinstance(st, dict) and st.get("core_connected") is True:
+                self._verify_clean_attacker_allowlist()
+                self.clear_attacker_blocks()
                 self.vm.measure_clock_offset(force_refresh=True)
                 return
             time.sleep(2.0)
@@ -163,6 +225,133 @@ for b in (st.get("blocks") or []):
         api("DELETE", f"/api/v1/blocks/{bid}", {"confirmation": f"REMOVE BLOCK {tgt}", "reason": "Benchmark between-case IP unban"})
 '''
         self.vm.ssh("python3 -", timeout_sec=15, stdin_text=unban_py)
+
+    # -- AP4: WAF rate-limit isolation -------------------------------------
+
+    def _rate_limit_journal_path(self) -> str:
+        return posixpath.join(str(self.vm.cfg.remote_work_dir), _RATE_LIMIT_JOURNAL_NAME)
+
+    def _run_remote_rate_limit_op(self, op: str, payload: dict[str, Any], timeout_sec: int) -> dict[str, Any]:
+        """Execute one bounded authenticated settings operation on the VM and return its JSON result."""
+        script = _build_remote_rate_limit_script(op, payload, self._rate_limit_journal_path())
+        try:
+            rc, out, err = self.vm.ssh("python3 -", timeout_sec=timeout_sec, stdin_text=script)
+        except Exception as exc:  # TransportError and any bounded transport failure: fail closed
+            raise WafMeasurementIsolationError(
+                f"rate-limit isolation {op} failed at the transport level: {exc}"
+            ) from exc
+        if rc != 0:
+            detail = (err or "").strip()[:200]
+            raise WafMeasurementIsolationError(f"rate-limit isolation {op} failed on the VM (rc={rc}): {detail}")
+        lines = [line for line in (out or "").splitlines() if line.strip()]
+        if not lines:
+            raise WafMeasurementIsolationError(f"rate-limit isolation {op} returned no result")
+        try:
+            result = json.loads(lines[-1])
+        except ValueError as exc:
+            raise WafMeasurementIsolationError(f"rate-limit isolation {op} returned unparseable output") from exc
+        if not isinstance(result, dict):
+            raise WafMeasurementIsolationError(f"rate-limit isolation {op} returned a non-object result")
+        return result
+
+    def begin_waf_measurement(
+        self,
+        *,
+        target_rate_per_minute: int = WAF_RATE_LIMIT_TARGET_PER_MINUTE,
+        target_burst: int = WAF_RATE_LIMIT_TARGET_BURST,
+        measurement_ip: str | None = None,
+        timeout_sec: int = _ISOLATION_BEGIN_TIMEOUT_SEC,
+    ) -> dict[str, Any]:
+        """Raise only the six hot-class L7 rate limits and snapshot the original values.
+
+        The optional measurement source IP is added to the management allowlist
+        for the duration of the measurement (and removed by ``end_waf_measurement``)
+        so the XDP/Kinetic ban cannot abort the GoTestWAF run. The WAF rules,
+        block score, mode and release gates are never changed.
+        """
+        per_minute = _validate_rate_limit_target("target_rate_per_minute", target_rate_per_minute)
+        burst = _validate_rate_limit_target("target_burst", target_burst)
+        if measurement_ip is None:
+            cfg = getattr(self.vm, "cfg", None)
+            measurement_ip = str(getattr(cfg, "attacker_source_ip", "") or "")
+        if self._waf_measurement_state is not None:
+            return {**self._waf_measurement_state, "reused": True}
+        result = self._run_remote_rate_limit_op(
+            "begin",
+            {"target_rate_per_minute": per_minute, "target_burst": burst, "measurement_ip": measurement_ip},
+            timeout_sec=max(1, int(timeout_sec)),
+        )
+        if not result.get("ok"):
+            restore = result.get("restore") if isinstance(result.get("restore"), dict) else {}
+            restore_note = ""
+            if restore and restore.get("restored") is False:
+                restore_note = " rate limits could NOT be restored; journal kept for recovery."
+            stage = str(result.get("stage") or "unknown")
+            message = str(result.get("error") or "rate-limit isolation rejected")
+            raise WafMeasurementIsolationError(
+                f"WAF rate-limit isolation could not be established (stage={stage}): {message}.{restore_note}"
+            )
+        if not result.get("active", False):
+            raise WafMeasurementIsolationError("WAF rate-limit isolation reported no active state")
+        if measurement_ip:
+            # The netids stage may already have installed an XDP/Kinetic ban for
+            # the measurement source. The allowlist prevents new bans; clear any
+            # ban that predates the measurement as a best effort, never failing the
+            # isolation if this optional cleanup is unavailable.
+            try:
+                self.clear_attacker_blocks()
+            except Exception:
+                pass
+        state = {
+            "active": True,
+            "supported": True,
+            "operation": "begin",
+            "original_rate": result.get("original_rate") or {},
+            "applied_rate": result.get("applied_rate") or {},
+            "changed_rate_keys": result.get("changed_rate_keys") or [],
+            "changed_keys": result.get("changed_keys") or [],
+            "unexpected_changed_keys": result.get("unexpected_changed_keys") or [],
+            "guard": result.get("guard") or {},
+            "revision_before": result.get("revision_before"),
+            "revision_after": result.get("revision_after"),
+            "l7_enabled": bool(result.get("l7_enabled", False)),
+            "l7_mode": str(result.get("l7_mode") or ""),
+            "allowlist": result.get("allowlist") or {"ok": True, "noop": True},
+            "recovered_previous": result.get("recovered_previous"),
+            "journal": str(result.get("journal") or self._rate_limit_journal_path()),
+        }
+        self._waf_measurement_state = state
+        return dict(state)
+
+    def end_waf_measurement(
+        self,
+        state: dict[str, Any] | None = None,
+        *,
+        timeout_sec: int = _ISOLATION_END_TIMEOUT_SEC,
+    ) -> dict[str, Any]:
+        """Restore the original L7 rate limits (idempotent) and drop the isolation journal.
+
+        A stale journal from a crashed earlier measurement is healed as well. Raises
+        WafMeasurementIsolationError when the restore cannot be verified; the journal is
+        kept on the VM so a later run (or an operator) can finish the restore.
+        """
+        del state  # the authoritative snapshot lives in the VM journal, not in host memory
+        result = self._run_remote_rate_limit_op("end", {}, timeout_sec=max(1, int(timeout_sec)))
+        if not result.get("ok") or not result.get("restored", False):
+            detail = str(result.get("error") or "rate-limit restore was not verified")[:300]
+            raise WafMeasurementIsolationError(
+                f"WAF rate-limit isolation restore failed: {detail}. "
+                f"Recovery journal: {self._rate_limit_journal_path()}"
+            )
+        self._waf_measurement_state = None
+        return result
+
+    def waf_measurement_active(self) -> bool:
+        return self._waf_measurement_state is not None
+
+    def waf_measurement_status(self, *, timeout_sec: int = _ISOLATION_STATUS_TIMEOUT_SEC) -> dict[str, Any]:
+        """Read-only diagnostic: current L7 rate values, revision and pending journal state."""
+        return self._run_remote_rate_limit_op("status", {}, timeout_sec=max(1, int(timeout_sec)))
 
     def _fetch_snapshot(self) -> dict[str, Any]:
         rc, out, err = self.vm.ssh("python3 -", timeout_sec=20, stdin_text=_REMOTE_SNAPSHOT_PY)
@@ -242,7 +431,7 @@ def diff_snapshots(
                 continue
             sev = str(ev.get("severity", "")).lower()
             kind = str(ev.get("kind", ""))
-            if _is_housekeeping_event(kind, sev):
+            if _is_housekeeping_event(kind, sev) or _is_background_host_noise(ev):
                 continue
             alerts.append({"sensor": ev.get("source", "status"), "kind": kind, "message": ev.get("message", ""), "target": ev.get("target", ""), "severity": sev})
             ttfa_val = compute_event_ttfa_ms(ev_ts, t0_epoch, jitter_grace_sec=0.020)

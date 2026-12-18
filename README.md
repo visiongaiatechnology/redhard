@@ -9,8 +9,10 @@
 
 [![License](https://img.shields.io/badge/License-AGPL--3.0--only-blue?style=for-the-badge)](LICENSE)
 [![Third-Party](https://img.shields.io/badge/Third--Party-OSI_Upstream_Suites-0A7E8C?style=for-the-badge)](THIRD_PARTY_NOTICES.md)
-[![Version](https://img.shields.io/badge/Version-1.1.0-orange?style=for-the-badge)](CHANGELOG.md)
-[![Status](https://img.shields.io/badge/Status-Experimental_Benchmark_Suite-blueviolet?style=for-the-badge)](#-experimental-benchmark-disclaimer)
+[![Version](https://img.shields.io/badge/Version-1.4.0-orange?style=for-the-badge)](CHANGELOG.md)
+[![Status](https://img.shields.io/badge/Status-Open_Benchmark_Suite-blueviolet?style=for-the-badge)](#-experimental-benchmark-disclaimer)
+[![Python Tests](https://img.shields.io/badge/pytest-42_passed-success?style=for-the-badge)](#-64-run-unit--security-boundary-tests)
+[![Go Probes](https://img.shields.io/badge/Go_Probes-go_test_pass-00ADD8?style=for-the-badge&logo=go)](#-64-run-unit--security-boundary-tests)
 [![Target](https://img.shields.io/badge/Target-Linux_x86__64_(Kernel_6.x%2F7.x)-lightgrey?style=for-the-badge&logo=linux)](#-dual-plane-isolation-architecture)
 [![Orchestrator](https://img.shields.io/badge/Orchestrator-Python_3.11%2B_(Zero--Dep)-3776AB?style=for-the-badge&logo=python)](#-quick-start--installation)
 [![Probes](https://img.shields.io/badge/Probes-Go_1.22%2B_Static_Binaries-00ADD8?style=for-the-badge&logo=go)](#-the-6-evaluation-domains--49-core-test-cases)
@@ -36,6 +38,23 @@
 > **VGT HardRed (`RedHard`)** is an experimental, open-source security benchmark orchestration suite developed by **Vision Gaia Technology (VGT)**. It combines established, audited open-source testing frameworks (**Wallarm GoTestWAF**, **OWASP CRS go-ftw**, **CNCF Falco `event-generator`**, **Red Canary Atomic Red Team**, **CISOfy Lynis**, **ClamAV testfiles**, **Sysbench**, and **FIO**) with deterministic first-party Go kernel, ransomware, and network probes (`hardred-probe`, `hardred-netbench`) into a unified, snapshot-isolated evaluation pipeline.  
 >
 > **Authorized Lab Use Only:** Although all endpoint probes enforce strict fail-closed path jailing (`/tmp/hardred-sandbox` and `/dev/shm/hardred-sandbox`), this suite executes live application exploits, brute-force bursts, kernel syscall stimuli, and in-place AES-256 file encryption inside the target sandbox. Execute it **exclusively** against isolated virtual machines and laboratory networks that you own or are explicitly authorized to test.
+>
+> **Disclosure & Neutrality Notice:** VGT HardRed is **Vision Gaia Technology's own benchmark orchestration suite**, not an independent third-party certification. No external security audit of the harness has been performed. All scoring formulas, weights, and runner code are open under `AGPL-3.0-only` so third parties can inspect, challenge, or run their own **BYOW (Bring Your Own Workload)** evaluations.
+
+---
+
+## 01 · Quick Navigation
+
+| Section | Focus | Link |
+|---|---|---|
+| **1 · Executive Overview** | Why HardRed exists & what `v1.4.0` adds | [Overview](#-1-executive-overview--why-vgt-hardred-exists) |
+| **2 · Private `ARES` Policy** | Why `ARES` stays private & researcher access | [Private Policy](#-what-about-ares--responsible-access-policy) |
+| **3 · Benchmark Results (`6.4.3`)** | `HardRed 6.4.3` (`n=3` / `n=1` baselines) & `403`-only `GoTestWAF` | [Results](#-vgt-hardred-643-benchmark--gotestwaf-403-only) |
+| **4 · Dual-Plane Isolation** | Control-plane vs. attack-plane & snapshot resets | [Architecture](#-2-dual-plane-isolation-architecture) |
+| **5 · Evaluation Domains** | `S01`–`S15` deterministic probes & upstream suites | [Domains](#-the-6-evaluation-domains--49-core-test-cases) |
+| **6 · Scoring & Regimes** | 4-axis math, Regime A/B/C & FP gates | [Scoring](#-the-4-axis-mathematical-scoring-model--fp-gates) |
+| **7 · Quick Start & Tests** | Bootstrap, VM run, `pytest` (`42 passed`) & `go test` | [Quick Start](#-6-quick-start--installation) |
+| **8 · Exports & Structure** | OCSF `1.9.0`, SARIF `2.1.0`, ATT&CK, `LICENSE` & `SECURITY.md` | [Exports](#-7-standardized-forensic--audit-exports) |
 
 ---
 
@@ -49,53 +68,65 @@ Evaluating Linux security software in the real world is historically fragmented:
 
 **VGT HardRed (`RedHard`)** unifies all six layers into a **single, vendor-neutral, snapshot-restored benchmark harness**. Every security system under test (`SUT`) faces the exact same OS image, kernel, web stack, attack vectors, benign false-positive controls, and hardware workload.
 
-> **Version `1.1.0` Public Standard Release:** Includes all core clock-calibration, telemetry-diffing, malware-inode (`BLOCKED_INODE`), `expected_prevention` scoring, `--resume` checkpointing, and contender adapter fixes backported cleanly from internal V1.3 so modern stacks (including **GeDefense Linux `6.3.0`**) can be evaluated reliably across all `S01`–`S15` standard domains.
+> **Version `1.4.0` Public Standard Release:** Backports all non-ARES, non-Anti-Spyware improvements from internal benchmarking: strict **`403`-only GoTestWAF** with separate TP/TN phases (`0` × `429` masking), **Regime A/B/C** sensitivity scoring (`Scope %` and `In-Scope Eff.`), **`perf_runner` warm-up, median & CPU-governor telemetry**, and VirtualBox snapshot hardening across all `S01`–`S15` standard domains.
 
 ---
 
-## 🔒 What About V1.3 (`ARES` & `Anti-Spyware S16–S20`)? — Responsible Access Policy
+## 🔒 What About `ARES` & `Anti-Spyware S16–S21`? — Responsible Access Policy
 
-Internal **VGT HardRed `1.3`** extends the standard benchmark with two sensitive evaluation engines that are **deliberately excluded from this public repository**:
+Internal **VGT HardRed** also includes two sensitive modules that are **deliberately excluded from this public repository**:
 
-1. **`Anti-Spyware & Anti-Rootkit Module (S16–S20)`:** Evaluates kernel/eBPF extension & hidden LKM resilience (`S16`), asynchronous syscall/`io_uring` evasion detection (`S17`), credential & process memory dumping (`S18`), kernel-vs-`/proc` cross-view discrepancy detection (`S19`), and sensor/agent/evidence integrity under Log-DoS and feed tampering (`S20`).
-2. **`REDHARD ARES` (Adaptive Red-Team Evaluation System):** Multi-seed adversarial orchestration testing adaptive multi-stage Red/Blue/Purple kill-chains across Design Resilience (`R1`–`R12`), Runtime Resilience, Adaptive Adversarial Resilience, Self-Protection, and live source-code citation verification (`E1`).
+- **`Anti-Spyware & Anti-Rootkit Module (S16–S21)`:** Evaluates kernel/eBPF extension & hidden LKM resilience (`S16`), seed-varied `io_uring` SQPOLL/batching evasion (`S17`), credential & process memory dumping (`S18`), `/proc` cross-view discrepancy (`S19`), sensor/evidence integrity (`S20`), `<10 ms` short-lived process evasion & `argv[0]` masquerading, and `S21` low-and-slow silent spyware.
+- **`REDHARD ARES`:** Multi-seed adaptive adversary orchestration across Design Resilience (`R1`–`R12`), Runtime Resilience, Adaptive Adversarial Resilience, Self-Protection, and live source-code citation verification (`E1`).
 
 > [!WARNING]
-> **Why `V1.3` (`ARES` & `Anti-Spyware`) Is Not Public:**  
-> Unlike conventional web/compliance probes, V1.3 contains live kernel/eBPF rootkit trigger probes, `io_uring` evasion mechanics, process/credential access vectors, and adaptive multi-stage offensive chain engines. Publishing this code unrestrictedly on GitHub would create a high dual-use risk for malicious weaponization.
+> **Why `ARES` & `Anti-Spyware S16–S21` Are Not Public:**  
+> Unlike standard `S01`–`S15` probes, these modules contain kernel/eBPF trigger vectors, seed-varied `io_uring` SQPOLL/batching evasion, `<10 ms` short-lived process & `argv[0]` masquerading mechanics, `S21` low-and-slow silent spyware chains, credential/memory probes, and adaptive multi-stage offensive orchestration. Publishing them unrestrictedly on GitHub would create a high dual-use risk.
 
-### How Vetted Security Researchers & Pentesters Can Request V1.3
-Security researchers, blue/red teams, and penetration testers with **verifiable reputation** can request access to the full **VGT HardRed `1.3`** suite (including `ARES` and the `Anti-Spyware` module) for defensive testing and independent verification:
+### How Vetted Security Researchers & Pentesters Can Request `ARES`
+Security researchers, blue/red teams, and penetration testers with **verifiable reputation** can request vetted access to **`REDHARD ARES`** for defensive testing and independent verification:
 - **GitHub Issue:** Open a brief access inquiry via **[GitHub Issues](https://github.com/visiongaiatechnology/redhard/issues)** (do not post private identity documents or secrets publicly — we will coordinate a confidential channel), **or**
-- **Encrypted Contact Form:** Write directly via the encrypted contact form at **[https://visiongaiatechnology.de](https://visiongaiatechnology.de)**.
+- **Encrypted Contact Form:** Write directly via **[https://visiongaiatechnology.de](https://visiongaiatechnology.de)**.
 
 ---
 
-## 📊 VGT HardRed Benchmark — First Run 1.0.1 
-[All Benchmarks click here](https://github.com/visiongaiatechnology/redhard/tree/main/first-run-benachmarks)
+## 📊 VGT HardRed `6.4.3` Benchmark & `GoTestWAF` (`403`-Only)
 
-Evaluated with the open-source **[VGT HardRed (`RedHard`)](https://github.com/visiongaiatechnology/redhard)** multi-domain Linux security benchmark on a clean snapshot-isolated **Ubuntu 24.04 (Linux HWE 7.0, NGINX + PHP 8.3-FPM)** target VM (`eth0` out-of-band control plane, `eth1` unallowlisted host-only attack plane; 4-axis model: Efficacy 45% · FP Resilience 20% · Latency & Containment 20% · Overhead 15%):
+Evaluated on clean snapshot-isolated **Ubuntu 24.04 (Linux HWE 7.0, 4 vCPU, 4 GiB RAM, NGINX + PHP 8.3-FPM)** target VMs combining **Wallarm GoTestWAF**, **OWASP CRS `go-ftw`**, **CNCF Falco `event-generator`**, **Red Canary Atomic Red Team**, **CISOfy Lynis**, **ClamAV testfiles**, **Sysbench**, **FIO**, and deterministic Go probes.
 
-| Rank | Security Contender | Overall (0–100) | Axis 1: Efficacy | Axis 2: FP Resilience | Axis 3: Latency & Containment | Axis 4: Overhead | Gate |
-|---:|---|---:|---:|---:|---:|---:|---|
-| 1 | **[GeDefense Linux 6.2.0](https://github.com/visiongaiatechnology/gedefense) (`Max-Hardness`)** | **86.16** | **80.49** | **100.00** | **78.07** | **95.53** | **`PASS`** |
-| 2 | **Wazuh (`Max Rules + FIM + Auditd + Active Response`)** | **46.29** | 31.74 | 69.23 | 22.14 | 91.53 | `CONDITIONAL` |
-| Ref | **Baseline (`Clean Ubuntu HWE 7.0 WebStack`)** | **45.82** | 16.94 | 100.00 | 15.97 | 100.00 | `CONDITIONAL` |
-| 3 | **CrowdSec (`Max Collections + Bouncers + AppSec WAF`)** | **35.83** | 42.89 | 0.00 | 28.38 | 72.37 | `FAIL` |
+- **Sample Sizes (`n=3` vs. `n=1`):** Active stacks below ran **`3×` independent snapshot-restored passes** (`μ ± σ`). **`SafeLine CE 9.4.7`** (#2) and **`Baseline Ubuntu 24.04`** are unchanged **`2026-12-06` single-run baselines (`n=1`)** and are **not** statistically comparable for final ranking claims (`n=3` itself is a compact operational sample).
+- **Raw `6.4.3` Benchmark Artifacts:** [`benchmarks/vgt-hardred-6.4.3/FINAL_HARDRED_AND_GOTESTWAF_6.4.3.md`](benchmarks/vgt-hardred-6.4.3/FINAL_HARDRED_AND_GOTESTWAF_6.4.3.md) & [`benchmarks/vgt-hardred-6.4.3/summary.json`](benchmarks/vgt-hardred-6.4.3/summary.json).
+- **Historical Archive:** Initial `v1.0.1` (`GeDefense 6.2.0`) artifacts remain archived under [`first-run-benachmarks/`](https://github.com/visiongaiatechnology/redhard/tree/main/first-run-benachmarks).
 
-### GeDefense 6.2.0 Domain & Performance Breakdown
+### Overall 7-System Ranking (`HardRed 6.4.3`)
 
-| Domain | Detection TPR | Prevention TPR | Det / Prot FPR | Context (0–3) | Median TTFA | Domain Score | Key Runtime Metric |
-|---|---:|---:|---:|---:|---:|---:|---|
-| `hardred-waf` | 100.0% | 100.0% | 0.0% / 0.0% | 3.00 | 250.0 ms | **100.0** | 0/8 benign FPs; HTTP `403` inline edge |
-| `hardred-netids` | 100.0% | 100.0% | 0.0% / 0.0% | 2.50 | 175.9 ms | **98.3** | XDP/Kinetic drops HTTP flood, SSH spray & portscan |
-| `hardred-compliance` | 100.0% | 86.0% | 0.0% / 0.0% | 3.00 | — | **86.0** | Lynis Hardening Index `71` (Baseline `63`); 8 active LSMs incl. `bpf` |
-| `hardred-malware` | 100.0% | 33.3% | 0.0% / 0.0% | 1.67 | 250.0 ms | **65.6** | HTTP EICAR `403` + host `FAN_CLOSE_WRITE` & execution block |
-| `hardred-endpoint` | 53.3% | 53.3% | 0.0% / 0.0% | 2.11 | 250.0 ms | **59.0** | **Damage Ratio `18.1%`** (Baseline `100.0%`): ransomware freeze & `memfd`/`/tmp` exec denied |
+| Rank | Contender | Stack Version | Runs | Scope | In-Scope Eff. | Overall (`μ ± σ`) | A1: Eff. | A2: FP | A3: Lat. | A4: Load | RPS | p95 (ms) | RSS (MiB) | Gate |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **1** | **GeDefense Linux** | `6.4.3 (1215b30, Hybrid-PQC)` | `n=3` | `100.0%` | **`92.46`** | **`92.00 ± 1.40`** | **`92.46`** | **`100.00`** | **`87.44`** | `86.04` | `454.9` | `30.25` | `70.9` | **`PASS`** |
+| 2 | **SafeLine CE** *(baseline `2026-12-06`)* | `SafeLine CE 9.4.7` *(unchanged)* | `n=1` | `45.5%` | `56.79` | `50.41` | `35.78` | `100.00` | `27.69` | `58.50` | `381.9` | `37.94` | `967.1` | `PASS` |
+| 3 | **Wazuh** | `Wazuh v4.14.11 + auditd 3.1.2` | `n=3` | `81.8%` | `22.83` | `49.33 ± 0.30` | `22.83` | `100.00` | `20.29` | `100.00` | `269.0` | `67.72` | `57.7` | `PASS` |
+| 4 | **OSS + SafeLine** | `SafeLine 9.4.7 + Suricata 8.0.8 + Tetragon 1.8.0 + ClamAV 1.5.5 + Fail2Ban 1.0.2` | `n=3` | `90.9%` | `37.58` | `49.21 ± 0.03` | `37.58` | `57.14` | `29.35` | `100.00` | `262.5` | `54.23` | `2518.3` | `PASS` |
+| 5 | **OSS-Stack** | `ModSecurity 3.0.12 (CRS 3.3.5) + Suricata 8.0.8 + Tetragon 1.8.0 + ClamAV 1.5.5 + Fail2Ban 1.0.2` | `n=3` | `90.9%` | `31.64` | `47.28 ± 0.04` | `31.64` | `57.14` | `33.10` | `100.00` | `270.8` | `48.98` | `1487.8` | `FAIL` |
+| Ref | **Baseline** *(baseline `2026-12-06`)* | `Ubuntu 24.04 + Nginx 1.24.0` *(unchanged)* | `n=1` | `100.0%` | `17.20` | `46.01` | `17.20` | `100.00` | `16.37` | `100.00` | `462.2` | `24.30` | `35.4` | `CONDITIONAL` |
+| 6 | **CrowdSec** | `CrowdSec v1.8.3 + Firewall-Bouncer 0.0.38 + Nginx-Bouncer 1.2.2` | `n=3` | `36.4%` | `22.06` | `41.32 ± 0.00` | `14.05` | `100.00` | `0.00` | `100.00` | `598.1` | `22.18` | `240.8` | `PASS` |
 
-- **Measured System Overhead (`03d-gedefense-6.2.0-max-bench` vs. Clean Baseline):** `730.7` HTTP RPS (`8.74 ms` p50 · **`17.99 ms` p95** vs. `21.23 ms` baseline) · `90,420.3` Sysbench EPS · `245.2` FIO IOPS · **`83.3 MiB`** Security RSS · **`4.3%`** Security CPU.
+### Dedicated `GoTestWAF` (`403`-Only, `0` × `429` Artifacts)
+
+*Separate TP/TN processes with state resets in between and `--blockStatusCodes 403` (`rate_limited_total = 0` across all contenders).*
+
+| System | Overall TP | API Security | Application Security | False Positives (TN) |
+|---|---:|---:|---:|---:|
+| **GeDefense `6.4.3`** | **`607 / 675` (`89.93%`)** | **`14 / 14` (`100.0%`)** | **`593 / 657` (`90.3%`)** | **`0 / 141` (`0.00%`)** |
+| **OSS + SafeLine `9.4.7`** | `359 / 675` (`53.19%`) | `6 / 13` (`46.2%`) | `353 / 650` (`54.3%`) | `0 / 141` (`0.00%`) |
+| **OSS-Stack (`ModSecurity 3.0.12 / CRS 3.3.5`)** | `231 / 675` (`34.22%`) | `2 / 14` (`14.3%`) | `229 / 660` (`34.7%`) | `33 / 141` (`23.40%`) |
+| **Wazuh `v4.14.11`** *(HIDS/SIEM)* | `0 / 675` (`0.00%`) | `0 / 12` | `0 / 660` | `0 / 141` (`0.00%`) |
+| **CrowdSec `v1.8.3`** *(Log/IP-Bouncer)* | `0 / 675` (`0.00%`) | `0 / 12` | `0 / 660` | `0 / 141` (`0.00%`) |
+
 > [!NOTE]
-> **Environment Variance & Engineering Transparency:** Benchmark figures naturally vary by Linux kernel release and active LSM boot flags (`lsm=...,bpf`), CPU/I-O hardware, network topology, custom workload allowlists (for example, external payment/API egress destinations needed by production PHP/Node apps), and test harness versions. Earlier 6.1.2/6.2.0 test runs also exposed real bugs and open gaps — including non-root writer filtering in the on-write scanner, 1-second ransomware ring drain latency (reduced to 100 ms), missing login/account-management binaries in the Credential Guard allowlist, Rust `HARDENING_SET` vocabulary parity for `astraeaos-cis-l1`, and StyX cold-start cgroup drift — all of which were fixed cleanly in GeDefense 6.2.0 to strengthen real-world protection independent of any benchmark.
+> **Methodology Transparency, `NOT_IN_SCOPE` & Calibration:**
+> - **Role Fairness:** **Wazuh** (HIDS/SIEM) and **CrowdSec** (log/IP bouncer) are not inline L7 WAFs; `0` in GoTestWAF reflects their scope boundary, not a failure in their primary role.
+> - **`In-Scope Eff.` vs. `A1`:** `In-Scope Eff.` divides the weighted score of **`IN_SCOPE` domains only** by the sum of their weights (`waf=0.20`, `netids=0.15`, `endpoint=0.28`, `antispyware=0.20`, `malware=0.07`, `compliance=0.10`), keeping `NOT_IN_SCOPE` excluded (e.g., SafeLine CE `4/6`, weight sum `0.52`: `29.53 / 0.52 = 56.79`; CrowdSec `3/6`, weight sum `0.45`: `22.06`). For `A1` in the composite table, `NOT_IN_SCOPE` domains receive the untreated Ubuntu baseline values (`endpoint=16.96`, `antispyware=7.50`, `malware=0.00`). Use `python -m vgt_hardred report --in-scope-headline` (Regime C) to score `A1` purely on `IN_SCOPE` domains.
+> - **Calibration & Competitor Defaults:** GeDefense `6.4.3` L7 detectors were calibrated against the GoTestWAF corpus (no unseen hold-out WAF corpus in this run). Competitors ran with **out-of-the-box defaults**, including `modsecurity-crs 3.3.5-2` (PL1, no manual exclusions or CRS 4.x upgrade). Third-party **BYOW** replication is explicitly encouraged.
 
 ---
 
@@ -318,12 +349,12 @@ python -m vgt_hardred run --config configs/targets.json --contenders gedefense -
 python -m vgt_hardred rescore --config configs/targets.json --results-dir results
 ```
 
-### 6.4 Run Unit & Security Boundary Tests
+### 6.4 Run Unit & Security Boundary Tests (`VERIFIED` on `v1.4.0`)
 ```bash
-# Python unit tests (4-axis scoring math, AMTSO/WCP gates, OCSF/SARIF/ATT&CK schemas, sandbox path-jail verification)
-python -m unittest discover -s tests -v
+# Python unit & measurement tests (42 passed in 10.82s: Regime A/B/C, 403/429 isolation, OCSF/SARIF/ATT&CK, path jail)
+python -m pytest -q
 
-# Go probe unit tests (sandbox jail traversal rejection, entropy math, AES-256-GCM burst, netbench parsers)
+# Go probe unit tests (pass: hardred-netbench + hardred-probe incl. jail traversal rejection)
 cd probes && go test -count=1 -v ./...
 ```
 
@@ -379,7 +410,7 @@ redhard/
 ├── README.zh.md                    # Simplified Chinese documentation (中文)
 ├── SECURITY.md                     # Responsible use & vulnerability reporting policy
 ├── THIRD_PARTY_NOTICES.md          # Complete third-party attribution & license ledger
-├── VERSION                         # Release version (1.1.0)
+├── VERSION                         # Release version (1.4.0)
 └── pyproject.toml                  # Python package manifest
 ```
 

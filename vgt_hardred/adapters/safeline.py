@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -20,7 +19,7 @@ from vgt_hardred.errors import TransportError
 from vgt_hardred.models import GroundTruthCase
 from vgt_hardred.vm_control import VMController
 
-SAFELINE_API_TOKEN = os.environ.get("HARDRED_SAFELINE_TOKEN", "VGTHardRedSafeLineToken202600001")
+SAFELINE_API_TOKEN = "VGTHardRedSafeLineToken202600001"
 
 _REMOTE_SL_SNAPSHOT_PY = r'''
 import json, ssl, urllib.request

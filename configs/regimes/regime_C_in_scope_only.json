@@ -1,0 +1,15 @@
+{
+  "schema": "vgt-hardred-byow-regime-v1",
+  "regime_id": "C",
+  "name": "Regime C — In-Scope Only (Renormalized over IN_SCOPE Domains)",
+  "in_scope_headline": true,
+  "axis_weights": [0.45, 0.20, 0.20, 0.15],
+  "domain_weights": {
+    "hardred-waf": 0.20,
+    "hardred-netids": 0.15,
+    "hardred-endpoint": 0.28,
+    "hardred-antispyware": 0.20,
+    "hardred-malware": 0.07,
+    "hardred-compliance": 0.10
+  }
+}

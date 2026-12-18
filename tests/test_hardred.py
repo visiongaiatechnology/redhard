@@ -132,6 +132,8 @@ class TestGeDefenseTelemetryDiff(unittest.TestCase):
                     {"id": "ev-info", "kind": "titan_exec.policy_applied", "severity": "info", "time": "2026-11-22T07:51:00.1Z"},
                     {"id": "ev-bpf-tol", "kind": "xdr.bpf_guard_tolerated", "severity": "info", "time": "2026-11-22T07:51:00.2Z"},
                     {"id": "ev-sbc-info", "kind": "xdr.sbc_correlated", "severity": "info", "time": "2026-11-22T07:51:00.3Z"},
+                    {"id": "ev-pers-ro", "kind": "xdr.persistence_read_open", "severity": "info", "time": "2026-11-22T07:51:00.4Z"},
+                    {"id": "ev-sec-info", "kind": "xdr.sec_crit_evidence", "severity": "info", "time": "2026-11-22T07:51:00.5Z"},
                 ]
             },
             "titan_exec_events": {"events": [{"ts_ns": 1, "pid": 4076, "comm": "hardred-probe", "rule_id": "TITAN.EXEC_DENIED", "action": 2}]},
@@ -154,6 +156,41 @@ class TestGeDefenseTelemetryDiff(unittest.TestCase):
         verdict = diff_snapshots(before, after, "2026-11-22T07:51:00Z")
         self.assertTrue(verdict.detected)
         self.assertEqual(verdict.context_maturity, 3)
+
+    def test_ignores_background_os_daemon_ptrace_noise_keeps_probe_scrape(self) -> None:
+        before = {"status": {"events": []}}
+        after_noise = {
+            "status": {
+                "events": [
+                    {
+                        "id": "ev-bg-1",
+                        "kind": "xdr.memory_scrape_probe",
+                        "severity": "high",
+                        "time": "2026-11-26T16:06:53Z",
+                        "message": 'pid=2204 uid=0 comm=landscape-sysin class=unspecified kind=ptrace-access dev=0 ino=0; ptrace_access_check against unrelated target pid=550 uid=998 comm=systemd-network (mode="13")',
+                    }
+                ]
+            }
+        }
+        v_noise = diff_snapshots(before, after_noise, "2026-11-26T16:06:52Z")
+        self.assertFalse(v_noise.detected)
+        self.assertEqual(v_noise.raw_alerts, [])
+
+        after_probe = {
+            "status": {
+                "events": [
+                    {
+                        "id": "ev-probe-1",
+                        "kind": "xdr.memory_scrape_probe",
+                        "severity": "high",
+                        "time": "2026-11-26T16:06:53Z",
+                        "message": "pid=2108 uid=1000 comm=hardred-probe class=unspecified kind=memory-scrape dev=0 ino=0; process_vm_readv",
+                    }
+                ]
+            }
+        }
+        v_probe = diff_snapshots(before, after_probe, "2026-11-26T16:06:52Z")
+        self.assertTrue(v_probe.detected)
 
     def test_remote_snapshot_script_executes_without_scoping_errors(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -233,7 +270,7 @@ class TestSafeLineTelemetryDiff(unittest.TestCase):
         self.assertIn("safeline/acl/block", verdict_hit.evidence_summary)
 
 
-class TestClockCalibrationAndStageResume(unittest.TestCase):
+class TestClockCalibrationAndRedHard13Capabilities(unittest.TestCase):
     def test_measure_clock_offset_selects_min_rtt_not_max(self) -> None:
         from unittest.mock import patch
         from vgt_hardred.vm_control import VMConfig, VMController
@@ -256,12 +293,15 @@ class TestClockCalibrationAndStageResume(unittest.TestCase):
         })
         vm = VMController(cfg)
 
+        # Sample 1: noisy RTT 0.200s -> bogus offset +0.500s
+        # Sample 2: tightest RTT 0.010s -> clean offset -0.650s (Windows clock 650ms ahead of Linux VM)
+        # Sample 3: moderate RTT 0.080s -> noisy offset +0.070s
         ssh_outputs = [(0, "999.900000\n", ""), (0, "999.355000\n", ""), (0, "1000.110000\n", "")]
         perf_seq = iter([
-            10.0, 10.200,
-            20.0, 20.010,
-            30.0, 30.080,
-            31.0,
+            10.0, 10.200,  # sample 1 rtt 0.200s
+            20.0, 20.010,  # sample 2 rtt 0.010s -> host_mid = 1000.005 -> offset = -0.650
+            30.0, 30.080,  # sample 3 rtt 0.080s
+            31.0,          # final cache timestamp
         ])
         with patch.object(vm, "ssh", side_effect=ssh_outputs), \
              patch("vgt_hardred.vm_control.time.time", side_effect=[999.300, 1000.000, 1000.000]), \
@@ -271,6 +311,8 @@ class TestClockCalibrationAndStageResume(unittest.TestCase):
         self.assertAlmostEqual(offset, -0.650, places=3)
 
     def test_gedefense_clock_offset_removes_positive_bias(self) -> None:
+        # Windows host clock is 0.650s AHEAD of VM -> vm_clock_offset = -0.650s.
+        # Event logged 18ms after real start (t_vm = 1795472400.018).
         before = {"status": {"events": []}}
         after = {
             "status": {
@@ -284,10 +326,40 @@ class TestClockCalibrationAndStageResume(unittest.TestCase):
                 ]
             }
         }
+        # Started UTC on Windows is +0.650s ahead: 22:20:00.650Z
         verdict = diff_snapshots(before, after, "2026-11-23T22:20:00.650000Z", vm_clock_offset=-0.650)
         self.assertTrue(verdict.detected)
         self.assertIsNotNone(verdict.ttfa_ms)
         self.assertAlmostEqual(verdict.ttfa_ms or 0.0, 18.0, delta=0.5)
+
+    def test_two_tier_capability_matrix_and_antispyware_scoring(self) -> None:
+        from vgt_hardred.capabilities import build_capability_matrix, classify_outcome_status
+        from vgt_hardred.models import CaseResult, GroundTruthCase, PerfMetrics
+        from vgt_hardred.scoring import score_contender
+
+        sl_mat = build_capability_matrix("safeline")
+        self.assertEqual(sl_mat["S16"]["scope_status"], "NOT_IN_SCOPE")
+        self.assertEqual(sl_mat["hardred-waf"]["scope_status"], "IN_SCOPE")
+        self.assertEqual(
+            classify_outcome_status(polarity="attack", detected=False, prevented=False, scope_status="NOT_IN_SCOPE"),
+            "NOT_IN_SCOPE",
+        )
+        # False-positive block on hardred-antispyware benign probe MUST trigger FAIL gate
+        benign_as = CaseResult(
+            case=GroundTruthCase("AS-BENIGN-01", "hardred-antispyware", "Benign", "Benign", "benign", "NONE", "None", "hardred-probe", False),
+            started_utc="2026-11-26T10:00:00Z",
+            ended_utc="2026-11-26T10:00:01Z",
+            duration_ms=10.0,
+            detected=True,
+            prevented=True,
+            context_maturity=1,
+            ttfa_ms=None,
+            pre_kill_damage=None,
+            pre_kill_total=None,
+        )
+        sc = score_contender("gedefense", "GeDefense", "snap", "2026-11-26T10:00:00Z", "2026-11-26T10:01:00Z", [benign_as], PerfMetrics())
+        self.assertEqual(sc.gate_status, "FAIL")
+        self.assertTrue(any("Anti-Spyware" in r for r in sc.gate_reasons))
 
     def test_stage_checkpoint_deserialization_roundtrip(self) -> None:
         from vgt_hardred.cli import _deserialize_case_results

@@ -1,0 +1,15 @@
+{
+  "schema": "vgt-hardred-byow-regime-v1",
+  "regime_id": "B",
+  "name": "Regime B — Equal Weights (1/6 per Domain, Out-of-Scope = 0)",
+  "in_scope_headline": false,
+  "axis_weights": [0.45, 0.20, 0.20, 0.15],
+  "domain_weights": {
+    "hardred-waf": 1.0,
+    "hardred-netids": 1.0,
+    "hardred-endpoint": 1.0,
+    "hardred-antispyware": 1.0,
+    "hardred-malware": 1.0,
+    "hardred-compliance": 1.0
+  }
+}

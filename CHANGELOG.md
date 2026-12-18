@@ -2,7 +2,23 @@
 
 All notable changes to the **VGT HardRed** Linux Security Benchmark Suite are documented in this file.
 
-> **Security Boundary Notice (`V1.3` Private Tier):** The **REDHARD ARES** adversarial campaign engine and the **Anti-Spyware / Anti-Rootkit (`S16`–`S20`)** probe module from internal V1.3 are intentionally excluded from public releases to prevent misuse. Public **`v1.1.0`** backports all safe V1.3 standard engine, adapter, clock calibration, and stability fixes for `S01`–`S15` benchmarking. Reputable security researchers and penetration testers may request vetted V1.3 access via [GitHub Issues](https://github.com/visiongaiatechnology/redhard/issues) or the encrypted form at [visiongaiatechnology.de](https://visiongaiatechnology.de).
+> **Security Boundary Notice (`ARES` & `Anti-Spyware S16–S21` Private Tier):** The **REDHARD ARES** adaptive LLM red-team campaign engine and the **Anti-Spyware / Anti-Rootkit (`S16`–`S21`)** probe module remain intentionally excluded from public releases to prevent dual-use misuse. Public **`v1.4.0`** includes all standard deterministic evaluation domains (`S01`–`S15`), multi-regime scoring (`Regime A/B/C`), `403`-only GoTestWAF TP/TN isolation, and performance reproducibility improvements. Reputable security researchers and penetration testers may request vetted private-tier access via [GitHub Issues](https://github.com/visiongaiatechnology/redhard/issues) or the encrypted form at [visiongaiatechnology.de](https://visiongaiatechnology.de).
+
+## [1.4.0] — 2026-12-18
+
+### Added & Improved (Public Standard Suite — No ARES / No Anti-Spyware S16–S21)
+- **Strict `403`-Only GoTestWAF & TP/TN Phase Split (`runners/waf_corpus.py`, `waf_http_runner.py`, `adapters/gedefense_waf_isolation.py`, `gedefense_waf_remote.py`):**
+  - Separated GoTestWAF True-Positive (TP) and False-Positive (TN) phases into two independent processes with state resets in between so rate-limiter saturation never masks WAF accuracy.
+  - Enforced `--blockStatusCodes 403` and tracked HTTP `429` (`rate_limited_*`) and transport errors separately per payload.
+  - Added atomic temporary allowlist + hot-field isolation for GeDefense (`gedefense_waf_isolation.py`) with `0600` journaled restore and drift guards (zero WAF rule/mode/BlockScore changes).
+- **Performance Reproducibility & Host Telemetry (`runners/perf_runner.py`, `models.py`):**
+  - Added explicit warm-up passes, median aggregation across `N` runs, and host/VM CPU load + CPU governor metadata in `PerfMetrics` and `meta.json`.
+- **Multi-Regime Sensitivity Scoring (`scoring.py`, `capabilities.py`, `configs/regimes/`):**
+  - Added Regime A (standard weighted), Regime B (equal-weight `1/6`), and Regime C (in-scope renormalized `axis1 = in_scope_eff`) scoring plus `Scope %` and `In-Scope Eff.` metrics.
+- **Hypervisor & Snapshot Lifecycle Hardening (`vm_control.py`):**
+  - Improved VirtualBox snapshot management, stale-lock cleanup, and SSH/SCP reliability.
+- **Unit & Measurement Tests (`tests/test_ap4_ap5_measurement.py`, `test_infra_hardening.py`):**
+  - Verified Regime A/B/C scoring, `403`/`429` separation, `perf_runner` metadata, and VM hardening (`42 passed` in `pytest`, `go test ./...` pass).
 
 ## [1.1.0] — 2026-11-26
 

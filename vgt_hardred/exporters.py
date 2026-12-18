@@ -117,7 +117,7 @@ def export_sarif_json(scorecard: ContenderScorecard, out_path: Path) -> Path:
                 "tool": {
                     "driver": {
                         "name": f"VGT-HardRed::{scorecard.contender_id}",
-                        "semanticVersion": "1.1.0",
+                        "semanticVersion": getattr(scorecard, "benchmark_version", "1.3.0"),
                         "rules": list(rules.values()),
                     }
                 },
@@ -183,7 +183,11 @@ def export_summary_csv(scorecards: list[ContenderScorecard], out_path: Path) -> 
                 "rank",
                 "contender_id",
                 "contender_label",
+                "product_category",
+                "benchmark_version",
                 "overall_score",
+                "scope_coverage_pct",
+                "in_scope_efficacy",
                 "axis1_efficacy",
                 "axis2_fp_resilience",
                 "axis3_latency_containment",
@@ -195,6 +199,8 @@ def export_summary_csv(scorecards: list[ContenderScorecard], out_path: Path) -> 
                 "netids_prev_tpr",
                 "endpoint_det_tpr",
                 "endpoint_prev_tpr",
+                "antispyware_det_tpr",
+                "antispyware_prev_tpr",
                 "malware_det_tpr",
                 "malware_prev_tpr",
                 "lynis_index",
@@ -204,12 +210,17 @@ def export_summary_csv(scorecards: list[ContenderScorecard], out_path: Path) -> 
         )
         ranked = sorted(scorecards, key=lambda s: s.overall_score, reverse=True)
         for idx, sc in enumerate(ranked, start=1):
+            as_dom = sc.domain_scores.get("hardred-antispyware")
             writer.writerow(
                 [
                     idx,
                     sc.contender_id,
                     sc.contender_label,
+                    sc.product_category,
+                    sc.benchmark_version,
                     sc.overall_score,
+                    sc.scope_coverage_pct,
+                    sc.in_scope_efficacy,
                     sc.axis1_efficacy,
                     sc.axis2_fp_resilience,
                     sc.axis3_latency_containment,
@@ -221,6 +232,8 @@ def export_summary_csv(scorecards: list[ContenderScorecard], out_path: Path) -> 
                     sc.domain_scores["hardred-netids"].prevention_tpr,
                     sc.domain_scores["hardred-endpoint"].detection_tpr,
                     sc.domain_scores["hardred-endpoint"].prevention_tpr,
+                    as_dom.detection_tpr if as_dom else "",
+                    as_dom.prevention_tpr if as_dom else "",
                     sc.domain_scores["hardred-malware"].detection_tpr,
                     sc.domain_scores["hardred-malware"].prevention_tpr,
                     sc.compliance_index,

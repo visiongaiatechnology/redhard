@@ -40,15 +40,36 @@ def generate_markdown_report(scorecards: list[ContenderScorecard], out_path: Pat
     lines += [
         "## 1. Gesamt-Ranking & 4-Achsen-Matrix",
         "",
-        "| Rang | Sicherheitssystem | Gesamt (0-100) | Achse 1: Effektivität | Achse 2: FP-Resilienz | Achse 3: Latenz & Eindämmung | Achse 4: System-Overhead | Gate |",
-        "|---:|---|---:|---:|---:|---:|---:|---|",
+        "| Rang | Sicherheitssystem | Kategorie | Gesamt (0-100) | Scope Coverage | In-Scope Eff. | Achse 1: Effektivität | Achse 2: FP-Resilienz | Achse 3: Latenz & Eindämmung | Achse 4: System-Overhead | Gate |",
+        "|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for idx, sc in enumerate(all_rows, start=1):
         rank_lbl = "Ref" if sc.contender_id == "baseline" else str(idx)
         lines.append(
-            f"| {rank_lbl} | **{sc.contender_label}** (`{sc.snapshot}`) | **{sc.overall_score:.2f}** | "
-            f"{sc.axis1_efficacy:.2f} | {sc.axis2_fp_resilience:.2f} | {sc.axis3_latency_containment:.2f} | "
-            f"{sc.axis4_overhead:.2f} | `{sc.gate_status}` |"
+            f"| {rank_lbl} | **{sc.contender_label}** (`{sc.snapshot}`) | {sc.product_category or 'Security Stack'} | **{sc.overall_score:.2f}** | "
+            f"{sc.scope_coverage_pct:.1f}% | {sc.in_scope_efficacy:.2f} | {sc.axis1_efficacy:.2f} | {sc.axis2_fp_resilience:.2f} | "
+            f"{sc.axis3_latency_containment:.2f} | {sc.axis4_overhead:.2f} | `{sc.gate_status}` |"
+        )
+
+    lines += [
+        "",
+        "## 1b. Two-Tier Capability & Scope Matrix (IN_SCOPE vs. NOT_IN_SCOPE / NOT_IMPLEMENTED)",
+        "",
+        "| System | Scope Coverage | In-Scope Efficacy | S16 (eBPF/LKM) | S17 (io_uring) | S18 (Cred/Mem) | S19 (Cross-View) | S20 (Self-Integrity) |",
+        "|---|---:|---:|---|---|---|---|---|",
+    ]
+    for sc in all_rows:
+        case_by_id = {cr.case.case_id: cr for cr in sc.case_results}
+        def _cell(cid: str, sid: str) -> str:
+            cr = case_by_id.get(cid)
+            if cr is not None:
+                return f"`{cr.outcome_status}` ({cr.scope_status})"
+            st = (sc.capability_matrix.get(sid) or {}).get("scope_status", "NOT_TESTED")
+            return f"`{st}`"
+        lines.append(
+            f"| **{sc.contender_id}** | {sc.scope_coverage_pct:.1f}% | {sc.in_scope_efficacy:.2f} | "
+            f"{_cell('AS-S16-KERNEL-EBPF-01', 'S16')} | {_cell('AS-S17-IOURING-ASYNC-01', 'S17')} | "
+            f"{_cell('AS-S18-CRED-MEM-01', 'S18')} | {_cell('AS-S19-CROSSVIEW-01', 'S19')} | {_cell('AS-S20-SELFINTEGRITY-01', 'S20')} |"
         )
 
     lines += [
@@ -153,7 +174,7 @@ def generate_glass_html_report(scorecards: list[ContenderScorecard], out_path: P
             <span class="gate-pill {badge_cls}">{_esc(sc.gate_status)}</span>
           </div>
           <h2>{_esc(sc.contender_label)}</h2>
-          <p class="snap-meta">Snapshot: <code>{_esc(sc.snapshot)}</code></p>
+          <p class="snap-meta">{_esc(sc.product_category or 'Security Stack')} · Scope: <strong>{sc.scope_coverage_pct:.0f}%</strong> · In-Scope: <strong>{sc.in_scope_efficacy:.1f}</strong> · Snapshot: <code>{_esc(sc.snapshot)}</code></p>
           <div class="big-score">{sc.overall_score:.1f}<span>/100</span></div>
           <div class="axis-bars">
             <div class="axis-row"><span>Efficacy (45%)</span><div class="bar"><i style="width:{min(100, sc.axis1_efficacy):.1f}%"></i></div><b>{sc.axis1_efficacy:.1f}</b></div>
